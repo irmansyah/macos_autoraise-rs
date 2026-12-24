@@ -2,12 +2,12 @@
 #![allow(non_upper_case_globals, non_camel_case_types, non_snake_case)]
 
 mod accessibility;
-mod aerospace;
 mod border;
 mod config;
 mod event_tap;
 mod hooks;
 mod raiser;
+mod wm;
 
 use std::sync::{Arc, Mutex};
 use clap::Parser;
@@ -43,6 +43,10 @@ struct Cli {
     #[arg(long)]
     aerospace_aware: Option<bool>,
 
+    /// Window manager backend: aerospace | command | none
+    #[arg(long)]
+    window_manager: Option<String>,
+
     /// Poll cycles between AeroSpace refresh — overrides config file
     #[arg(long)]
     aerospace_refresh_cycles: Option<u32>,
@@ -76,7 +80,11 @@ fn main() {
     if let Some(v) = cli.delay                  { cfg.delay = v; }
     if let Some(v) = cli.disable_key            { cfg.disable_key = v; }
     if let Some(v) = cli.require_mouse_stop     { cfg.require_mouse_stop = v; }
-    if let Some(v) = cli.aerospace_aware        { cfg.aerospace_aware = v; }
+    if let Some(v) = cli.aerospace_aware {
+        cfg.aerospace_aware = v;
+        cfg.window_manager = None;
+    }
+    if let Some(v) = cli.window_manager         { cfg.window_manager = Some(v); }
     if let Some(v) = cli.aerospace_refresh_cycles { cfg.aerospace_refresh_cycles = v; }
 
     // Ignore lists: CLI additions are appended to file config
@@ -102,7 +110,7 @@ fn main() {
     info!("  poll_millis:         {}ms",  cfg.poll_millis);
     info!("  delay:               {} ticks", cfg.delay);
     info!("  require_mouse_stop:  {}",    cfg.require_mouse_stop);
-    info!("  aerospace_aware:     {}",    cfg.aerospace_aware);
+    info!("  window_manager:      {}",    cfg.backend());
     info!("  disable_key:         {}",    cfg.disable_key);
     info!("  show_border:         {}",    cfg.show_border);
     if !cfg.ignore_apps.is_empty() {

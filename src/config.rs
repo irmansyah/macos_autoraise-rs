@@ -30,6 +30,14 @@ pub struct Config {
     #[serde(default = "default_aerospace_refresh")]
     pub aerospace_refresh_cycles: u32,
 
+    /// "aerospace" | "command" | "none". Unset: follows aerospace_aware.
+    #[serde(default)]
+    pub window_manager: Option<String>,
+
+    /// Commands used when window_manager = "command"
+    #[serde(default)]
+    pub wm_command: Option<WmCommand>,
+
     /// Show a border highlight around the raised window
     #[serde(default = "default_true")]
     pub show_border: bool,
@@ -46,6 +54,23 @@ pub struct Config {
     /// Placeholders: {app_id} {app_name}. Env: AUTORAISE_APP_ID etc.
     #[serde(default)]
     pub on_focus_command: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WmCommand {
+    pub list_visible: String,
+    #[serde(default)]
+    pub list_floating: Option<String>,
+}
+
+impl Config {
+    pub fn backend(&self) -> String {
+        match &self.window_manager {
+            Some(name) => name.to_lowercase(),
+            None if self.aerospace_aware => "aerospace".to_string(),
+            None => "none".to_string(),
+        }
+    }
 }
 
 fn default_poll_millis() -> u64 { 50 }
@@ -67,6 +92,8 @@ impl Default for Config {
             require_mouse_stop: true,
             aerospace_aware: true,
             aerospace_refresh_cycles: default_aerospace_refresh(),
+            window_manager: None,
+            wm_command: None,
             show_border: true,
             border_width: default_border_width(),
             border_color: default_border_color(),

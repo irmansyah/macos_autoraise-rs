@@ -12,7 +12,7 @@ use core_foundation::dictionary::CFDictionaryRef;
 use core_foundation::string::{CFString, CFStringRef};
 
 use crate::config::Config;
-use crate::aerospace::AeroSpaceState;
+use crate::wm::{self, WindowManager};
 use crate::event_tap::{self, MouseEvent};
 use crate::accessibility;
 
@@ -119,8 +119,6 @@ impl Raiser {
     pub fn run(self) -> ! {
         let cfg = self.config.lock().unwrap().clone();
         let poll_millis      = cfg.poll_millis;
-        let aerospace_cycles = cfg.aerospace_refresh_cycles;
-        let aerospace_aware  = cfg.aerospace_aware;
         drop(cfg);
 
         spawn_socket_listener();
@@ -130,12 +128,7 @@ impl Raiser {
 
         let config_clone = self.config.clone();
         thread::spawn(move || {
-            let mut state = RaiserState::new(
-                config_clone,
-                aerospace_aware,
-                aerospace_cycles,
-                poll_millis,
-            );
+            let mut state = RaiserState::new(config_clone);
             loop {
                 if CONTEXT_CHANGED.swap(false, AOrdering::Relaxed) {
                     debug!("context changed — hiding border, resetting raise state");
@@ -145,7 +138,7 @@ impl Raiser {
                     if cfg_c.show_border {
                         Queue::main().exec_async(|| unsafe { crate::border::hide_border() });
                     }
-                    if let Some(ref mut s) = state.aerospace {
+                    if let Some(ref mut s) = state.wm {
                         s.invalidate();
                     }
                 }
@@ -171,7 +164,7 @@ impl Raiser {
 
 struct RaiserState {
     config: Arc<Mutex<Config>>,
-    aerospace: Option<AeroSpaceState>,
+    wm: Option<Box<dyn WindowManager>>,
     /// CGWindowID of the window the mouse was over last tick
     last_window_id: Option<u32>,
     still_ticks: u32,
@@ -179,32 +172,19 @@ struct RaiserState {
     last_y: f64,
     /// CGWindowID of the last window we actually raised
     raised_window_id: Option<u32>,
-    aerospace_cycle_counter: u32,
-    aerospace_refresh_cycles: u32,
 }
 
 impl RaiserState {
-    fn new(
-        config: Arc<Mutex<Config>>,
-        aerospace_aware: bool,
-        aerospace_cycles: u32,
-        poll_millis: u64,
-    ) -> Self {
-        let aerospace = if aerospace_aware {
-            Some(AeroSpaceState::new(aerospace_cycles, poll_millis))
-        } else {
-            None
-        };
+    fn new(config: Arc<Mutex<Config>>) -> Self {
+        let wm = wm::build(&config.lock().unwrap());
         Self {
             config,
-            aerospace,
+            wm,
             last_window_id: None,
             still_ticks: 0,
             last_x: -9999.0,
             last_y: -9999.0,
             raised_window_id: None,
-            aerospace_cycle_counter: 0,
-            aerospace_refresh_cycles: aerospace_cycles,
         }
     }
 
@@ -214,13 +194,8 @@ impl RaiserState {
         self.last_x = x;
         self.last_y = y;
 
-        // Periodic AeroSpace refresh
-        self.aerospace_cycle_counter += 1;
-        if self.aerospace_cycle_counter >= self.aerospace_refresh_cycles {
-            self.aerospace_cycle_counter = 0;
-            if let Some(ref mut s) = self.aerospace {
-                s.refresh_if_due();
-            }
+        if let Some(ref mut s) = self.wm {
+            s.refresh_if_due();
         }
 
         let cfg = self.config.lock().unwrap().clone();
@@ -283,28 +258,21 @@ impl RaiserState {
             }
         }
 
-        // 7. AeroSpace awareness
-        if let Some(ref mut as_state) = self.aerospace {
-            if as_state.available {
-                // Hard gate: never act on a window outside the focused
-                // workspace (this covers AeroSpace-hidden windows parked in
-                // the screen corner). Applies to floating windows too.
-                if !as_state.is_in_focused_workspace(win.window_id) {
-                    debug!("  → wid={} not in focused workspace — skip", win.window_id);
-                    self.last_window_id = Some(win.window_id);
-                    if cfg.show_border {
-                        Queue::main().exec_async(|| unsafe { crate::border::hide_border() });
-                    }
-                    return;
+        // 7. Window manager awareness
+        if let Some(ref mut s) = self.wm {
+            // Never act on a window the window manager doesn't report as visible.
+            if !s.is_visible(win.window_id) {
+                debug!("  → wid={} not visible to window manager — skip", win.window_id);
+                self.last_window_id = Some(win.window_id);
+                if cfg.show_border {
+                    Queue::main().exec_async(|| unsafe { crate::border::hide_border() });
                 }
-
-                if as_state.floating_window_ids.contains(&win.window_id) {
-                    debug!("  → floating: no raise, draw border only");
-                    pin_floating_on_top(win.pid);
-                    // ...same body as before...
-                    return;
-                }
-                debug!("  → tiled: will raise on hover");
+                return;
+            }
+            if s.is_floating(win.window_id) {
+                debug!("  → floating: keep on top, no hover focus");
+                pin_floating_on_top(win.pid);
+                return;
             }
         }
 
@@ -330,11 +298,11 @@ impl RaiserState {
             return;
         }
         
-        // Final gate: fresh AeroSpace check, so a stale cache can never raise
+        // Final gate: uncached check, so a stale cache can never raise
         // a window from another workspace.
-        if let Some(ref mut s) = self.aerospace {
-            if !s.is_in_focused_workspace_fresh(win.window_id) {
-                debug!("  → wid={} not in focused workspace (fresh) — skip", win.window_id);
+        if let Some(ref mut s) = self.wm {
+            if !s.is_visible_fresh(win.window_id) {
+                debug!("  → wid={} not visible (fresh) — skip", win.window_id);
                 self.raised_window_id = Some(win.window_id); // don't re-query every tick
                 if cfg.show_border {
                     Queue::main().exec_async(|| unsafe { crate::border::hide_border() });
